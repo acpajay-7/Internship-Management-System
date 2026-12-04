@@ -160,14 +160,86 @@ def check_password(password, stored):
     return False
 
 
+def normalize_phone(phone: str) -> str:
+  digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+  return digits[-10:] if len(digits) > 10 else digits
+
+
+def compute_file_sha256(file_path: str) -> str:
+  if not file_path or not Path(file_path).exists():
+    return ""
+  return hashlib.sha256(Path(file_path).read_bytes()).hexdigest()
+
+
 def apply_audit_schema(conn, schema_path="audit_log_schema.sql"):
-  if Path(schema_path).exists():
-    conn.executescript(Path(schema_path).read_text(encoding="utf-8"))
-  else:
-    conn.executescript("""
+  # 1. Normalize existing phone numbers in applications before creating unique index
+  rows = conn.execute(
+      "SELECT id, phone FROM applications WHERE phone IS NOT NULL AND"
+      " phone != ''"
+  ).fetchall()
+  for r in rows:
+    norm = normalize_phone(r["phone"])
+    if norm != r["phone"]:
+      conn.execute(
+          "UPDATE applications SET phone=? WHERE id=?", (norm, r["id"])
+      )
+
+  # 2. Mark older active duplicates as 'Duplicate Archived' so unique partial indexes succeed cleanly
+  active_list = (
+      "('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled',"
+      " 'Selected', 'APPLIED', 'SCREENED', 'ROUND1_INVITED', 'SUBMITTED',"
+      " 'SCORED')"
+  )
+  conn.executescript(f"""
+        UPDATE applications
+        SET status = 'Duplicate Archived'
+        WHERE status IN {active_list}
+          AND id NOT IN (
+              SELECT MIN(id) FROM applications
+              WHERE status IN {active_list}
+              GROUP BY lower(email)
+          );
+
+        UPDATE applications
+        SET status = 'Duplicate Archived'
+        WHERE phone IS NOT NULL AND phone != ''
+          AND status IN {active_list}
+          AND id NOT IN (
+              SELECT MIN(id) FROM applications
+              WHERE phone IS NOT NULL AND phone != '' AND status IN {active_list}
+              GROUP BY phone
+          );
+
+        UPDATE applications
+        SET status = 'Duplicate Archived'
+        WHERE resume_hash IS NOT NULL AND resume_hash != ''
+          AND status IN {active_list}
+          AND id NOT IN (
+              SELECT MIN(id) FROM applications
+              WHERE resume_hash IS NOT NULL AND resume_hash != '' AND status IN {active_list}
+              GROUP BY resume_hash
+          );
+    """)
+
+  # 3. Drop any legacy conflicting non-partial indexes if present and apply clean unique partial indexes
+  conn.executescript("""
+        DROP INDEX IF EXISTS idx_unique_active_application;
+        DROP INDEX IF EXISTS idx_unique_active_phone;
+        DROP INDEX IF EXISTS idx_unique_active_resume_hash;
+
         CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_application
         ON applications (lower(email))
-        WHERE status IN ('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled', 'Selected');
+        WHERE status IN ('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled', 'Selected', 'APPLIED', 'SCREENED', 'ROUND1_INVITED', 'SUBMITTED', 'SCORED');
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_phone
+        ON applications (phone)
+        WHERE phone IS NOT NULL AND phone != ''
+          AND status IN ('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled', 'Selected', 'APPLIED', 'SCREENED', 'ROUND1_INVITED', 'SUBMITTED', 'SCORED');
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_active_resume_hash
+        ON applications (resume_hash)
+        WHERE resume_hash IS NOT NULL AND resume_hash != ''
+          AND status IN ('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled', 'Selected', 'APPLIED', 'SCREENED', 'ROUND1_INVITED', 'SUBMITTED', 'SCORED');
 
         CREATE TABLE IF NOT EXISTS audit_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -180,7 +252,7 @@ def apply_audit_schema(conn, schema_path="audit_log_schema.sql"):
             new_value TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
-        """)
+    """)
 
 
 def init_db():
@@ -235,7 +307,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS applications(
           id INTEGER PRIMARY KEY, application_id TEXT UNIQUE NOT NULL, full_name TEXT NOT NULL,
           email TEXT NOT NULL, phone TEXT, college TEXT, education TEXT, skills TEXT,
-          preferred_domain TEXT, resume_path TEXT, status TEXT, admin_notes TEXT, created_at TEXT);
+          preferred_domain TEXT, resume_path TEXT, resume_hash TEXT DEFAULT '', status TEXT, admin_notes TEXT, created_at TEXT);
         CREATE TABLE IF NOT EXISTS interns(
           id INTEGER PRIMARY KEY, internship_id TEXT UNIQUE NOT NULL, application_id TEXT,
           full_name TEXT, email TEXT UNIQUE, domain TEXT, start_date TEXT, end_date TEXT, status TEXT);
@@ -259,6 +331,13 @@ def init_db():
           id INTEGER PRIMARY KEY, recipient TEXT, subject TEXT, status TEXT, detail TEXT,
           created_at TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
+
+    app_cols = [
+        row["name"]
+        for row in c.execute("PRAGMA table_info(applications)").fetchall()
+    ]
+    if "resume_hash" not in app_cols:
+      c.execute("ALTER TABLE applications ADD COLUMN resume_hash TEXT DEFAULT ''")
 
     apply_audit_schema(c)
 
@@ -429,65 +508,119 @@ def submit_application_idempotent(
     skills,
     preferred_domain,
     resume_path="",
+    resume_hash="",
     conn=None,
 ):
   clean_email = email.strip().lower()
+  clean_phone = normalize_phone(phone)
+  file_hash = resume_hash or compute_file_sha256(resume_path)
+
   if not clean_email or "@" not in clean_email:
     raise ValueError("Valid email is required.")
 
+  active_statuses = (
+      "('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled',"
+      " 'Selected', 'APPLIED', 'SCREENED', 'ROUND1_INVITED', 'SUBMITTED',"
+      " 'SCORED')"
+  )
   own_conn = conn is None
   c = get_conn() if own_conn else conn
   try:
     existing = c.execute(
-        """SELECT application_id, status FROM applications
-               WHERE lower(email)=? AND status IN ('Received', 'Under Review', 'Shortlisted', 'Interview Scheduled', 'Selected')""",
+        "SELECT application_id, status FROM applications WHERE"
+        f" lower(email)=? AND status IN {active_statuses}",
         (clean_email,),
     ).fetchone()
     if existing:
       return {
           "status": "duplicate_ignored",
+          "reason": "duplicate_email",
           "idempotent": True,
           "application_id": existing["application_id"],
           "current_status": existing["status"],
       }
 
+    if clean_phone:
+      existing_phone = c.execute(
+          "SELECT application_id, status FROM applications WHERE phone=? AND"
+          f" status IN {active_statuses}",
+          (clean_phone,),
+      ).fetchone()
+      if existing_phone:
+        return {
+            "status": "duplicate_ignored",
+            "reason": "duplicate_phone",
+            "idempotent": True,
+            "application_id": existing_phone["application_id"],
+            "current_status": existing_phone["status"],
+        }
+
+    if file_hash:
+      existing_resume = c.execute(
+          "SELECT application_id, status FROM applications WHERE"
+          f" resume_hash=? AND status IN {active_statuses}",
+          (file_hash,),
+      ).fetchone()
+      if existing_resume:
+        return {
+            "status": "duplicate_ignored",
+            "reason": "duplicate_resume_hash",
+            "idempotent": True,
+            "application_id": existing_resume["application_id"],
+            "current_status": existing_resume["status"],
+        }
+
     app_id = "APP-" + uuid.uuid4().hex[:10].upper()
     try:
       c.execute(
           """INSERT INTO applications
-                   (application_id, full_name, email, phone, college, education, skills, preferred_domain, resume_path, status, created_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                   (application_id, full_name, email, phone, college, education, skills, preferred_domain, resume_path, resume_hash, status, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
           (
               app_id,
               full_name.strip(),
               clean_email,
-              phone.strip(),
+              clean_phone,
               college.strip(),
               education.strip(),
               skills.strip(),
               preferred_domain,
               resume_path,
+              file_hash,
               "Received",
               datetime.now().isoformat(timespec="seconds"),
           ),
+      )
+      log_audit(
+          actor_email=clean_email,
+          actor_role="candidate",
+          action_type="CREATE",
+          target_entity="application",
+          target_id=app_id,
+          old_value=None,
+          new_value={"status": "Received", "domain": preferred_domain},
+          conn=c,
       )
       if own_conn:
         c.commit()
         _sync_if_remote(c)
       return {
           "status": "created",
+          "reason": None,
           "idempotent": False,
           "application_id": app_id,
           "current_status": "Received",
       }
     except sqlite3.IntegrityError:
       existing = c.execute(
-          "SELECT application_id, status FROM applications WHERE lower(email)=?"
-          " ORDER BY id DESC LIMIT 1",
-          (clean_email,),
+          "SELECT application_id, status FROM applications WHERE"
+          " lower(email)=? OR phone=? OR resume_hash=? ORDER BY id DESC"
+          " LIMIT 1",
+          (clean_email, clean_phone, file_hash),
       ).fetchone()
       return {
           "status": "duplicate_ignored",
+          "reason": "db_unique_constraint",
           "idempotent": True,
           "application_id": existing["application_id"],
           "current_status": existing["status"],
@@ -495,6 +628,97 @@ def submit_application_idempotent(
   finally:
     if own_conn:
       c.close()
+
+
+def transition_application_status_idempotent(
+    application_id,
+    new_status,
+    actor_email,
+    actor_role,
+    admin_notes=None,
+    conn=None,
+):
+  """Idempotent state transition guard preventing duplicate audit entries or double processing."""
+  own_conn = conn is None
+  c = get_conn() if own_conn else conn
+  try:
+    row = c.execute(
+        "SELECT application_id, status, admin_notes FROM applications WHERE"
+        " application_id=?",
+        (application_id,),
+    ).fetchone()
+    if not row:
+      raise ValueError(f"Application {application_id} not found.")
+
+    old_status = row["status"]
+    if old_status == new_status:
+      return {
+          "status": "already_in_target_state",
+          "idempotent": True,
+          "application_id": application_id,
+          "current_status": old_status,
+      }
+
+    updated_notes = (
+        admin_notes if admin_notes is not None else (row["admin_notes"] or "")
+    )
+    cur = c.execute(
+        "UPDATE applications SET status=?, admin_notes=? WHERE"
+        " application_id=? AND status=?",
+        (new_status, updated_notes, application_id, old_status),
+    )
+    if cur.rowcount == 0:
+      latest = c.execute(
+          "SELECT status FROM applications WHERE application_id=?",
+          (application_id,),
+      ).fetchone()
+      return {
+          "status": "concurrent_duplicate_ignored",
+          "idempotent": True,
+          "application_id": application_id,
+          "current_status": latest["status"],
+      }
+
+    log_audit(
+        actor_email=actor_email,
+        actor_role=actor_role,
+        action_type="STATUS_CHANGE",
+        target_entity="application",
+        target_id=application_id,
+        old_value={"status": old_status},
+        new_value={"status": new_status},
+        conn=c,
+    )
+    if own_conn:
+      c.commit()
+      _sync_if_remote(c)
+    return {
+        "status": "transitioned",
+        "idempotent": False,
+        "application_id": application_id,
+        "old_status": old_status,
+        "current_status": new_status,
+    }
+  finally:
+    if own_conn:
+      c.close()
+
+
+def batch_transition_applications_idempotent(
+    application_ids, new_status, actor_email, actor_role, conn=None
+):
+  """Idempotent batch status updater for simultaneous/double-click batch actions."""
+  moved = []
+  skipped = []
+  for app_id in application_ids:
+    res = transition_application_status_idempotent(
+        app_id, new_status, actor_email, actor_role, conn=conn
+    )
+    if res["idempotent"]:
+      skipped.append(app_id)
+    else:
+      moved.append(app_id)
+  return {"moved": moved, "skipped": skipped, "moved_count": len(moved)}
 
 
 def log_audit(

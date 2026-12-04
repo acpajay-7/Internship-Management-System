@@ -1,0 +1,135 @@
+[
+  {
+    "id": 9,
+    "actor_email": "ai-scorer@reincrew.local",
+    "actor_role": "system",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": {
+      "status": "SUBMITTED"
+    },
+    "new_value": {
+      "status": "SCORED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 8,
+    "actor_email": "ajay@reincrew.in",
+    "actor_role": "candidate",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": {
+      "status": "ROUND1_INVITED"
+    },
+    "new_value": {
+      "status": "SUBMITTED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 7,
+    "actor_email": "hr@reincrew.local",
+    "actor_role": "hr",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-69981400BE",
+    "old_value": {
+      "status": "SCREENED"
+    },
+    "new_value": {
+      "status": "ROUND1_INVITED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 6,
+    "actor_email": "hr@reincrew.local",
+    "actor_role": "hr",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": {
+      "status": "SCREENED"
+    },
+    "new_value": {
+      "status": "ROUND1_INVITED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 5,
+    "actor_email": "hr@reincrew.local",
+    "actor_role": "hr",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-69981400BE",
+    "old_value": {
+      "status": "Received"
+    },
+    "new_value": {
+      "status": "SCREENED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 4,
+    "actor_email": "hr@reincrew.local",
+    "actor_role": "hr",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": {
+      "status": "APPLIED"
+    },
+    "new_value": {
+      "status": "SCREENED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 3,
+    "actor_email": "hr@reincrew.local",
+    "actor_role": "hr",
+    "action_type": "STATUS_CHANGE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": {
+      "status": "Received"
+    },
+    "new_value": {
+      "status": "APPLIED"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 2,
+    "actor_email": "nitin@reincrew.in",
+    "actor_role": "candidate",
+    "action_type": "CREATE",
+    "target_entity": "application",
+    "target_id": "APP-69981400BE",
+    "old_value": null,
+    "new_value": {
+      "status": "Received",
+      "domain": "AI/ML"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  },
+  {
+    "id": 1,
+    "actor_email": "ajay@reincrew.in",
+    "actor_role": "candidate",
+    "action_type": "CREATE",
+    "target_entity": "application",
+    "target_id": "APP-002400B9EB",
+    "old_value": null,
+    "new_value": {
+      "status": "Received",
+      "domain": "AI/ML"
+    },
+    "created_at": "2026-12-05T02:53:35"
+  }
+]
