@@ -351,15 +351,23 @@ def init_db():
           " Letter'"
       )
 
-    if (
+    admin_email = os.getenv("ADMIN_EMAIL", "admin@reincrew.local").strip().lower()
+    admin_password = os.getenv("ADMIN_PASSWORD", "ChangeMe123!")
+    existing_admin = c.execute(
+        "SELECT id FROM users WHERE email=? AND role='admin'", (admin_email,)
+    ).fetchone()
+    if existing_admin:
+      c.execute(
+          "UPDATE users SET password_hash=? WHERE id=?",
+          (hash_password(admin_password), existing_admin["id"]),
+      )
+    elif (
         c.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
         == 0
     ):
-      admin_email = os.getenv("ADMIN_EMAIL", "admin@reincrew.local")
-      admin_password = os.getenv("ADMIN_PASSWORD", "ChangeMe123!")
       c.execute(
           "INSERT OR IGNORE INTO users(email,password_hash,role) VALUES(?,?,?)",
-          (admin_email.lower(), hash_password(admin_password), "admin"),
+          (admin_email, hash_password(admin_password), "admin"),
       )
 
     if c.execute("SELECT COUNT(*) FROM internships").fetchone()[0] == 0:
